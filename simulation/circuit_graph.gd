@@ -7,6 +7,7 @@ class_name CircuitGraph
 
 var nodes: Array[Vector3] = []
 var mana: Array[float] = []
+var node_heat: Array[float] = []       # 導線ノードの抵抗発熱（周囲温度からの上昇分 ℃）
 var edges: Array[Vector2i] = []        # (a, b) 接続ペア
 var lengths: Array[float] = []
 var stroke_id: Array[int] = []
@@ -22,6 +23,7 @@ var last_flux := 0.0
 func clear() -> void:
 	nodes.clear()
 	mana.clear()
+	node_heat.clear()
 	edges.clear()
 	lengths.clear()
 	stroke_id.clear()
@@ -49,6 +51,7 @@ func add_stroke(raw_points: Array[Vector3]) -> int:
 			idx = nodes.size()
 			nodes.append(p)
 			mana.append(0.0)
+			node_heat.append(0.0)
 			stroke_id.append(sid)
 			added += 1
 		if prev_idx != -1 and prev_idx != idx:
@@ -103,6 +106,8 @@ func step(dt: float, bodies: Array) -> Array[Dictionary]:
 		return fractures
 
 	var n := nodes.size()
+	while node_heat.size() < n:
+		node_heat.append(0.0)
 	var delta := PackedFloat32Array()
 	delta.resize(n)
 	var flux_total := 0.0
@@ -126,7 +131,11 @@ func step(dt: float, bodies: Array) -> Array[Dictionary]:
 		if demand[src] > mana[src]: f *= mana[src]/demand[src]
 		delta[e.x] -= f
 		delta[e.y] += f
-		flux_total += absf(f)
+		var af := absf(f)
+		flux_total += af
+		var joule := af * lengths[i] * line_loss * 18.0
+		node_heat[e.x] = minf(450.0, node_heat[e.x] + joule)
+		node_heat[e.y] = minf(450.0, node_heat[e.y] + joule)
 
 	for i in n:
 		mana[i] = clampf(mana[i] + delta[i], 0.0, line_cap)
@@ -141,10 +150,13 @@ func step(dt: float, bodies: Array) -> Array[Dictionary]:
 	var weights := PackedFloat64Array()
 	weights.resize(bodies.size())
 	for i in n:
+		node_heat[i] = maxf(0.0, node_heat[i] * (1.0 - 0.28 * dt))
 		if mana[i] <= 0.0005:
 			mana[i] = 0.0
 			continue
 		var end_leak := 0.34 if deg[i] <= 1 else 0.06
+		var line_dissipated := mana[i] * line_loss * dt
+		node_heat[i] = minf(450.0, node_heat[i] + line_dissipated * 8.0)
 		mana[i] = maxf(0.0, mana[i] * (1.0 - (line_loss + end_leak) * dt))
 
 		# 同じ時点の残量から全対象の要求量を求め、足りないときだけ比例配分する。
@@ -181,6 +193,18 @@ func total_mana() -> float:
 		s += v
 	return s
 
+func total_heat() -> float:
+	var s := 0.0
+	for v in node_heat:
+		s += v
+	return s
+
+func peak_heat() -> float:
+	var p := 0.0
+	for v in node_heat:
+		p = maxf(p, v)
+	return p
+
 func is_closed_loop_count() -> int:
 	# 検証用：閉じている（全エッジの端点次数 >= 2 の）連結成分やサイクル有無の目安
 	if edges.size() < 3:
@@ -197,6 +221,7 @@ func to_dict() -> Dictionary:
 	return {
 		"nodes": pts,
 		"mana": mana,
+		"node_heat": node_heat,
 		"edges": es,
 		"stroke_id": stroke_id,
 		"next_stroke": next_stroke,
@@ -212,6 +237,11 @@ static func from_dict(d: Dictionary) -> CircuitGraph:
 		g.mana.append(float(v))
 	while g.mana.size() < g.nodes.size():
 		g.mana.append(0.0)
+	var h_arr: Array = d.get("node_heat", [])
+	for hv in h_arr:
+		g.node_heat.append(float(hv))
+	while g.node_heat.size() < g.nodes.size():
+		g.node_heat.append(0.0)
 	var es: Array = d.get("edges", [])
 	for e in es:
 		var a := int(e[0])
