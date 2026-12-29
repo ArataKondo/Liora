@@ -85,6 +85,10 @@ func check_body_audio(game) -> void:
 	var traits: CharacterTraits = game.world.traits
 	var dt := 1.0 / 60.0
 	expect(not sound.breath.playing and not sound.heartbeat.playing, "quiet on launch")
+	var core_audio := OS.has_feature("macos") and AudioServer.get_driver_name() == "CoreAudio"
+	expect((game.audio_output != null) == core_audio, "only macOS CoreAudio needs an open output")
+	if core_audio:
+		expect(game.audio_output.playing and game.audio_output.stream is AudioStreamPolyphonic, "output ready on launch")
 	traits.stamina = 4.0
 	traits.output_cap = 2.0
 	set_key(KEY_F, true)
@@ -99,8 +103,12 @@ func check_body_audio(game) -> void:
 	expect(sound.breath.volume_linear > quiet_breath and sound.heartbeat.volume_linear > quiet_beat, "fatigue raises volume")
 	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 	expect(not sound.breath.playing and not sound.heartbeat.playing, "focus loss silences both sounds")
+	if core_audio:
+		expect(not game.audio_output.playing, "focus loss releases output")
 	set_key(KEY_F, false)
 	game._resume()
+	if core_audio:
+		expect(game.audio_output.playing, "resume reopens output")
 	for tick in 24:
 		game._physics_process(dt)
 	expect(sound.breath.playing and sound.heartbeat.playing, "resume reflects remaining fatigue")
@@ -153,6 +161,11 @@ func run_tests() -> void:
 	expect(game.pause_panel.visible and not game.dot.visible, "pause panel toggles cleanly")
 	game._reset_meadow()
 	expect(not game.paused and game.world.circuit.edges.is_empty(), "reset clears circuit and resumes")
+	if game.audio_output != null:
+		expect(game.audio_output.playing, "reset restores output")
+		# 終了前にミキサーが再生参照を解放するのを待つ。
+		game._set_paused(true)
+		await create_timer(0.2).timeout
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(save))
 	print("Liora-Meadow scene tests ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)

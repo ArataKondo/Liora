@@ -12,6 +12,7 @@ var meadow: MeadowScene
 var circuit_vis: CircuitVisual
 var player: FirstPerson
 var body_audio := preload("res://player/body_audio.gd").new()
+var audio_output: AudioStreamPlayer
 var visuals: Dictionary = {}   # uid -> SpecimenVisual
 
 var flow = preload("res://simulation/hand_flow.gd").new()
@@ -38,6 +39,13 @@ func _ready() -> void:
 	add_child(circuit_vis)
 	player = FirstPerson.new()
 	add_child(player)
+	# Macでは無音後のCoreAudio復帰が最初の呼吸を約46ms止める。
+	# プレイ中だけ空のストリームで出力を維持し、ポーズ中は休止を許す。
+	if OS.has_feature("macos") and AudioServer.get_driver_name() == "CoreAudio":
+		audio_output = AudioStreamPlayer.new()
+		audio_output.stream = AudioStreamPolyphonic.new()
+		add_child(audio_output)
+		audio_output.play()
 	add_child(body_audio)
 	_sync_all_visuals(0.016)
 	_build_minimal_ui()
@@ -293,6 +301,11 @@ func _set_paused(v: bool) -> void:
 	pause_panel.visible = v
 	dot.visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if v else Input.MOUSE_MODE_CAPTURED
+	if audio_output != null:
+		if v:
+			audio_output.stop()
+		elif not audio_output.playing:
+			audio_output.play()
 	if v:
 		body_audio.reset()
 		_cancel_flow()
