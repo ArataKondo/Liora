@@ -125,7 +125,10 @@ func _physics_process(delta: float) -> void:
 	if paused or delta <= 0.0:
 		return
 	var dt := minf(delta, 0.05)
-	player.move(dt)
+	var pre_fatigue := world.traits.fatigue / maxf(1.0, world.traits.stamina)
+	var carried_body: PhysicsBody = _find_body(carrying_uid) if carrying_uid != -1 else null
+	var carry_load := world.carry_load_for(carried_body)
+	player.move(dt, pre_fatigue, carry_load)
 
 	var cam := player.camera
 	var origin := cam.global_position
@@ -134,14 +137,10 @@ func _physics_process(delta: float) -> void:
 	var hit_ground: Vector3 = _ray_ground(origin, fwd, 14.0)
 	var target_world: Vector3 = hit_body.point if not hit_body.is_empty() else hit_ground
 
-	# 持ち運び中の物質は左手前へ物理的に追従
-	if carrying_uid != -1:
-		var cb := _find_body(carrying_uid)
-		if cb != null:
-			var hold_pos := origin + fwd * 1.45 - Vector3.UP * 0.16
-			var pull := hold_pos - cb.position
-			cb.velocity = pull * 9.5
-			cb.angular_vel *= 0.85
+	# 持ち運び中の物質は質量・筋力に応じた力で手前へ物理追従
+	if carried_body != null:
+		var hold_pos := origin + fwd * 1.45 - Vector3.UP * 0.16
+		world.apply_carry_force(carried_body, hold_pos, dt)
 
 	# 自由描画（C キー押下中）
 	drawing = Input.is_key_pressed(KEY_C) and carrying_uid == -1

@@ -154,11 +154,46 @@ func step(dt: float) -> void:
 				var total_m := a.mass() + b.mass()
 				a.position -= n * overlap * (b.mass() / total_m) * 0.5
 				b.position += n * overlap * (a.mass() / total_m) * 0.5
-				# 接触による熱交換
+				# 接触法線方向の運動量保存インパルス（接近時のみ）
+				var rel_vn := (b.velocity - a.velocity).dot(n)
+				if rel_vn < 0.0:
+					var inv_a := 1.0 / maxf(0.1, a.mass())
+					var inv_b := 1.0 / maxf(0.1, b.mass())
+					var j_imp := -(1.0 + 0.22) * rel_vn / (inv_a + inv_b)
+					a.velocity -= n * (j_imp * inv_a)
+					b.velocity += n * (j_imp * inv_b)
+				# 接触による熱交換（平衡温度を絶対に飛び越えないよう制限）
+				var cap_a := maxf(0.2, a.mat.specific_heat * a.mass())
+				var cap_b := maxf(0.2, b.mat.specific_heat * b.mass())
+				var t_eq := (cap_a * a.temp_c + cap_b * b.temp_c) / (cap_a + cap_b)
+				var max_flow := (a.temp_c - t_eq) * cap_a
 				var k_th := minf(a.mat.thermal_cond, b.mat.thermal_cond) * 0.55
 				var heat_flow := (a.temp_c - b.temp_c) * k_th * dt
-				a.temp_c -= heat_flow / maxf(0.2, a.mat.specific_heat * a.mass())
-				b.temp_c += heat_flow / maxf(0.2, b.mat.specific_heat * b.mass())
+				if absf(heat_flow) > absf(max_flow):
+					heat_flow = max_flow
+				a.temp_c -= heat_flow / cap_a
+				b.temp_c += heat_flow / cap_b
+
+## 質量と身体筋力（traits.body_force）に応じた物理的な持ち運び力と負荷率（0..1）
+func carry_load_for(body: PhysicsBody) -> float:
+	if body == null:
+		return 0.0
+	var max_force := maxf(1.0, traits.body_force * 120.0)
+	return clampf((maxf(0.1, body.mass()) * GRAVITY) / max_force, 0.0, 1.0)
+
+func apply_carry_force(body: PhysicsBody, hold_pos: Vector3, dt: float) -> float:
+	if body == null or dt <= 0.0:
+		return 0.0
+	var m := maxf(0.1, body.mass())
+	var max_force := maxf(1.0, traits.body_force * 120.0)
+	var pull := hold_pos - body.position
+	var desired_force := (pull * 36.0 - body.velocity * 8.5 + Vector3.UP * GRAVITY) * m
+	var applied_force := desired_force.limit_length(max_force)
+	body.velocity += (applied_force / m) * dt
+	body.angular_vel *= exp(-dt * 9.0)
+	var load_ratio := clampf((m * GRAVITY) / max_force, 0.0, 1.0)
+	traits.exert(load_ratio * 0.45, dt)
+	return load_ratio
 
 ## 直接操作（手からの魔力照射）
 func apply_direct_mana(body: PhysicsBody, dir: Vector3, power_ratio: float, focus: float, contact_offset: Vector3, dt: float) -> bool:
