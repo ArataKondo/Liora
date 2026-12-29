@@ -17,7 +17,9 @@ if [ -z "$GODOT_BIN" ]; then
   echo "Godot.app が見つかりませんでした。"
   exit 1
 fi
-if [ ! -f .godot/global_script_class_cache.cfg ]; then
+if [ ! -f .godot/global_script_class_cache.cfg ] ||
+   ! test -f .godot/imported/breath.wav-*.sample ||
+   ! test -f .godot/imported/heartbeat.wav-*.sample; then
   "$GODOT_BIN" --headless --path "$PWD" --import || exit 1
 fi
 exec "$GODOT_BIN" --path "$PWD" "$@"

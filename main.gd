@@ -11,6 +11,8 @@ var world: MeadowWorld = MeadowWorld.new()
 var meadow: MeadowScene
 var circuit_vis: CircuitVisual
 var player: FirstPerson
+var body_audio := preload("res://player/body_audio.gd").new()
+var audio_output: AudioStreamPlayer
 var visuals: Dictionary = {}   # uid -> SpecimenVisual
 
 var flow = preload("res://simulation/hand_flow.gd").new()
@@ -37,6 +39,14 @@ func _ready() -> void:
 	add_child(circuit_vis)
 	player = FirstPerson.new()
 	add_child(player)
+	# Macでは無音後のCoreAudio復帰が最初の呼吸を約46ms止める。
+	# プレイ中だけ空のストリームで出力を維持し、ポーズ中は休止を許す。
+	if OS.has_feature("macos") and AudioServer.get_driver_name() == "CoreAudio":
+		audio_output = AudioStreamPlayer.new()
+		audio_output.stream = AudioStreamPolyphonic.new()
+		add_child(audio_output)
+		audio_output.play()
+	add_child(body_audio)
 	_sync_all_visuals(0.016)
 	_build_minimal_ui()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -112,7 +122,7 @@ func _build_minimal_ui() -> void:
 		vbox.add_child(btn)
 
 func _physics_process(delta: float) -> void:
-	if paused:
+	if paused or delta <= 0.0:
 		return
 	var dt := minf(delta, 0.05)
 	player.move(dt)
@@ -146,7 +156,7 @@ func _physics_process(delta: float) -> void:
 		draw_stroke.clear()
 
 	if drawing or carrying_uid != -1:
-		flow.cancel(world.traits)
+		_cancel_flow()
 	var out: Vector2 = flow.advance(world.traits,
 		Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_F),
 		Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_key_pressed(KEY_G),power_ratio,dt)
@@ -162,24 +172,21 @@ func _physics_process(delta: float) -> void:
 
 	world.step(dt)
 	_sync_all_visuals(dt)
+	var fatigue_ratio := world.traits.fatigue / maxf(1.0, world.traits.stamina)
+	body_audio.update(dt, fatigue_ratio)
 	player.update_hands(
 		dt,
 		false,
 		drawing,
 		effort,
 		focus,
-		world.traits.fatigue / maxf(1.0, world.traits.stamina),
+		fatigue_ratio,
 		world.traits.focus_precision,
 		target_world if target_world != Vector3.INF else origin + fwd * 4.0
 	)
 
-	for i in 2:
-		var hand: Node3D = player.left_hand if i==0 else player.right_hand
-		var side := -1 if i==0 else 1
-		var tension: float = sqrt(flow.palm[i])
-		var push: float = out[i]/world.traits.output_cap
-		hand.position += Vector3(-side*0.065*tension,0.105*tension+0.06*push,-0.15*push)
-		hand.rotation.z = -side*(0.18+0.26*tension)
+	var cap := world.traits.output_cap
+	player.apply_hand_feedback(dt, flow.palm, out / cap if cap > 0.0 else Vector2.ZERO)
 	save_timer += dt
 	if save_timer >= 4.0:
 		save_timer = 0.0
@@ -277,7 +284,11 @@ func _input(event: InputEvent) -> void:
 		var hit := _ray_body(player.camera.global_position,-player.camera.global_transform.basis.z,5.5)
 		if not hit.is_empty():
 			carrying_uid = hit.body.uid
-			flow.cancel(world.traits)
+			_cancel_flow()
+
+func _cancel_flow() -> void:
+	flow.cancel(world.traits)
+	player.reset_hand_feedback()
 
 func _save_flow() -> void:
 	var original := world.traits.reserve
@@ -290,8 +301,14 @@ func _set_paused(v: bool) -> void:
 	pause_panel.visible = v
 	dot.visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if v else Input.MOUSE_MODE_CAPTURED
+	if audio_output != null:
+		if v:
+			audio_output.stop()
+		elif not audio_output.playing:
+			audio_output.play()
 	if v:
-		flow.cancel(world.traits)
+		body_audio.reset()
+		_cancel_flow()
 		carrying_uid = -1
 		draw_stroke.clear()
 		world.save_state()
@@ -300,6 +317,8 @@ func _resume() -> void:
 	_set_paused(false)
 
 func _reset_meadow() -> void:
+	body_audio.reset()
+	_cancel_flow()
 	for k in visuals:
 		if is_instance_valid(visuals[k]):
 			visuals[k].queue_free()

@@ -3,9 +3,13 @@ extends Node3D
 ## 数値やヒントは出さず、手元の力み・震え・指の開きだけで出力と疲労を伝える。
 class_name FirstPerson
 
+const HandFeedbackScript = preload("res://player/hand_feedback.gd")
+
 var camera: Camera3D
 var left_hand: Node3D
 var right_hand: Node3D
+var _left_feedback := HandFeedbackScript.new()
+var _right_feedback := HandFeedbackScript.new()
 var yaw := 0.0
 var pitch := -0.22
 var velocity := Vector3.ZERO
@@ -157,10 +161,30 @@ func update_hands(dt: float, channeling: bool, draw_mode: bool, power_ratio: flo
 	var tx := sin(clock * 31.0) * jitter if channeling else 0.0
 	var ty := cos(clock * 27.0) * jitter if channeling else 0.0
 	left_hand.position = Vector3(-0.24 + bob_x - sway.x, -0.34 + bob_y + sway.y, -0.34)
+	left_hand.rotation = Vector3(0.0, 0.0, 0.18)
 	right_hand.position = Vector3((0.18 if channeling or draw_mode else 0.25) - bob_x - sway.x + tx, -0.34 + bob_y + sway.y + ty + (0.082 if channeling or draw_mode else 0.0), -0.34 - (0.06 if channeling else 0.0))
 	right_hand.rotation = Vector3(0.08 if channeling else (0.28 if draw_mode else 0.0), 0.16, -0.18 + tx * 2.0)
 
 	for i in 4:
+		var left_digit := left_hand.get_node("Finger%d" % i) as MeshInstance3D
+		left_digit.rotation = Vector3(1.42, 0.0, 0.0)
 		var digit := right_hand.get_node("Finger%d" % i) as MeshInstance3D
 		digit.rotation.y = (1.5-i) * (0.055 + (1.0-focus)*0.22)
 		digit.rotation.x = 1.22 + power_ratio*0.35 if channeling else 1.17
+
+func apply_hand_feedback(dt: float, palm: Vector2, release: Vector2) -> void:
+	# 両腕を構えてから、手首と指に左右独立の動きを重ねる。
+	for i in 2:
+		var hand := left_hand if i == 0 else right_hand
+		var side := -1 if i == 0 else 1
+		var feedback := _left_feedback if i == 0 else _right_feedback
+		var charge := clampf(palm[i], 0.0, 1.0)
+		var tension := sqrt(charge)
+		var push := clampf(release[i], 0.0, 1.0)
+		hand.position += Vector3(-side * 0.065 * tension, 0.105 * tension + 0.06 * push, -0.15 * push)
+		hand.rotation.z = -side * (0.18 + 0.26 * tension)
+		feedback.apply(hand, side, charge, push, dt)
+
+func reset_hand_feedback() -> void:
+	_left_feedback.reset()
+	_right_feedback.reset()

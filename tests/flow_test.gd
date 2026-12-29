@@ -6,6 +6,9 @@ func _initialize():
 	for i in 60:
 		f.advance(t,true,true,1,dt)
 	assert(f.palm.x>0 and f.palm.x==f.palm.y)
+	var charged: Vector2 = f.palm
+	assert(f.advance(t,false,false,1,0.0)==Vector2.ZERO)
+	assert(f.palm == charged and f.pulse == Vector2.ZERO)
 	var shot: Vector2 = f.advance(t,false,true,1,dt)
 	assert(shot.x>0 and shot.y==0 and f.palm.y>0)
 	f.cancel(t)
