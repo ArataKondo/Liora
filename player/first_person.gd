@@ -126,7 +126,7 @@ func jump() -> void:
 		velocity.y = 5.0
 		grounded = false
 
-func move(dt: float) -> void:
+func move(dt: float, fatigue_ratio: float = 0.0, carry_load: float = 0.0) -> void:
 	var inp := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
 		inp.y -= 1.0
@@ -136,7 +136,11 @@ func move(dt: float) -> void:
 		inp.x -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
 		inp.x += 1.0
-	var spd := SPRINT_SPEED if Input.is_key_pressed(KEY_SHIFT) else MOVE_SPEED
+	var f_ratio := clampf(fatigue_ratio, 0.0, 1.0)
+	var c_ratio := clampf(carry_load, 0.0, 1.0)
+	var move_scale := clampf(1.0 - f_ratio * 0.24 - c_ratio * 0.30, 0.45, 1.0)
+	var sprint_scale := clampf(1.0 - f_ratio * 0.42 - c_ratio * 0.45, 0.35, 1.0)
+	var spd := (SPRINT_SPEED * sprint_scale) if Input.is_key_pressed(KEY_SHIFT) else (MOVE_SPEED * move_scale)
 	var dir := (basis * Vector3(inp.x, 0.0, inp.y)).normalized()
 	velocity.x = dir.x * spd
 	velocity.z = dir.z * spd
@@ -155,22 +159,25 @@ func move(dt: float) -> void:
 
 func update_hands(dt: float, channeling: bool, draw_mode: bool, power_ratio: float, focus: float, fatigue_ratio: float, precision: float, target_world: Vector3) -> void:
 	clock += dt
+	var f_ratio := clampf(fatigue_ratio, 0.0, 1.0)
 	var bob_x := sin(stride) * 0.011
 	var bob_y := cos(stride * 2.0) * 0.008
-	var jitter := (1.0 - precision) * 0.007 + fatigue_ratio * 0.014
+	var jitter := (1.0 - precision) * 0.007 + f_ratio * 0.014
 	var tx := sin(clock * 31.0) * jitter if channeling else 0.0
 	var ty := cos(clock * 27.0) * jitter if channeling else 0.0
 	left_hand.position = Vector3(-0.24 + bob_x - sway.x, -0.34 + bob_y + sway.y, -0.34)
-	left_hand.rotation = Vector3(0.0, 0.0, 0.18)
-	right_hand.position = Vector3((0.18 if channeling or draw_mode else 0.25) - bob_x - sway.x + tx, -0.34 + bob_y + sway.y + ty + (0.082 if channeling or draw_mode else 0.0), -0.34 - (0.06 if channeling else 0.0))
-	right_hand.rotation = Vector3(0.08 if channeling else (0.28 if draw_mode else 0.0), 0.16, -0.18 + tx * 2.0)
+	left_hand.rotation = Vector3(0.0, -0.14, 0.18)
+	right_hand.position = Vector3((0.18 if channeling or draw_mode else 0.24) - bob_x - sway.x + tx, -0.34 + bob_y + sway.y + ty + (0.082 if channeling or draw_mode else 0.0), -0.34 - (0.06 if channeling else 0.0))
+	right_hand.rotation = Vector3(0.08 if channeling else (0.28 if draw_mode else 0.0), 0.14, -0.18 + tx * 2.0)
 
+	var finger_spread := 0.055 + (1.0 - focus) * 0.22
 	for i in 4:
 		var left_digit := left_hand.get_node("Finger%d" % i) as MeshInstance3D
-		left_digit.rotation = Vector3(1.42, 0.0, 0.0)
+		left_digit.rotation.y = (float(i) - 1.5) * finger_spread
+		left_digit.rotation.x = 1.17
 		var digit := right_hand.get_node("Finger%d" % i) as MeshInstance3D
-		digit.rotation.y = (1.5-i) * (0.055 + (1.0-focus)*0.22)
-		digit.rotation.x = 1.22 + power_ratio*0.35 if channeling else 1.17
+		digit.rotation.y = (1.5 - float(i)) * finger_spread
+		digit.rotation.x = 1.22 + power_ratio * 0.35 if channeling else 1.17
 
 func apply_hand_feedback(dt: float, palm: Vector2, release: Vector2) -> void:
 	# 両腕を構えてから、手首と指に左右独立の動きを重ねる。
