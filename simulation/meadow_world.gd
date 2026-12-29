@@ -173,6 +173,35 @@ func step(dt: float) -> void:
 					heat_flow = max_flow
 				a.temp_c -= heat_flow / cap_a
 				b.temp_c += heat_flow / cap_b
+				# 接触による蓄魔力の電位差伝導（平衡電位を飛び越えず、抵抗損失と過負荷は熱・自然蓄光へ変換）
+				var cap_ma := maxf(0.05, a.mat.mana_cap)
+				var cap_mb := maxf(0.05, b.mat.mana_cap)
+				var pot_a := a.mana_stored / cap_ma
+				var pot_b := b.mana_stored / cap_mb
+				var pot_eq := (a.mana_stored + b.mana_stored) / (cap_ma + cap_mb)
+				var max_mflow := (pot_a - pot_eq) * cap_ma
+				var k_mana := minf(a.mat.mana_cond, b.mat.mana_cond) * 1.4
+				var mflow := (pot_a - pot_b) * k_mana * minf(cap_ma, cap_mb) * dt
+				if absf(mflow) > absf(max_mflow):
+					mflow = max_mflow
+				var abs_mflow := absf(mflow)
+				if abs_mflow > 0.00001:
+					var src: PhysicsBody = a if mflow > 0.0 else b
+					var dst: PhysicsBody = b if mflow > 0.0 else a
+					var cap_src := cap_a if mflow > 0.0 else cap_b
+					var cap_dst := cap_b if mflow > 0.0 else cap_a
+					src.mana_stored = maxf(0.0, src.mana_stored - abs_mflow)
+					var loss_frac := clampf(0.5 * (src.mat.mana_loss + dst.mat.mana_loss) * 0.35, 0.0, 0.5)
+					var lost_mana := abs_mflow * loss_frac
+					var delivered := abs_mflow - lost_mana
+					var raw_dst := dst.mana_stored + delivered
+					var overflow := maxf(0.0, raw_dst - dst.mat.mana_cap)
+					dst.mana_stored = clampf(raw_dst, 0.0, dst.mat.mana_cap)
+					src.temp_c = minf(1600.0, src.temp_c + (lost_mana * 12.0) / cap_src)
+					dst.temp_c = minf(1600.0, dst.temp_c + (lost_mana * 12.0 + overflow * 24.0) / cap_dst)
+					if overflow > 0.0:
+						dst.light_stored = clampf(dst.light_stored + overflow * dst.mat.optical_trans * 0.6, 0.0, 2.5)
+					dst.mana_flux_recent = maxf(dst.mana_flux_recent, delivered / maxf(0.001, dt))
 
 ## 質量と身体筋力（traits.body_force）に応じた物理的な持ち運び力と負荷率（0..1）
 func carry_load_for(body: PhysicsBody) -> float:
@@ -192,7 +221,8 @@ func apply_carry_force(body: PhysicsBody, hold_pos: Vector3, dt: float) -> float
 	body.velocity += (applied_force / m) * dt
 	body.angular_vel *= exp(-dt * 9.0)
 	var load_ratio := clampf((m * GRAVITY) / max_force, 0.0, 1.0)
-	traits.exert(load_ratio * 0.45, dt)
+	var mana_density := clampf(body.mana_stored / maxf(0.05, body.mat.mana_cap), 0.0, 1.0)
+	traits.exert(load_ratio * 0.45 + mana_density * 0.25, dt)
 	return load_ratio
 
 ## 直接操作（手からの魔力照射）
