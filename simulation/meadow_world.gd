@@ -27,6 +27,7 @@ static func ground_height(x: float, z: float) -> float:
 
 func init_new_meadow(rng: RandomNumberGenerator = null) -> void:
 	traits.randomize_innate(rng)
+	traits.fatigue = 0.0
 	bodies.clear()
 	circuit.clear()
 	next_uid = 1

@@ -16,6 +16,8 @@ func cancel(t) -> void:
 	locked = true
 
 func advance(t, left: bool, right: bool, ratio: float, dt: float) -> Vector2:
+	if dt <= 0.0:
+		return Vector2.ZERO
 	if locked:
 		locked = left or right
 		return Vector2.ZERO

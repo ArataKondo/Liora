@@ -11,6 +11,7 @@ var world: MeadowWorld = MeadowWorld.new()
 var meadow: MeadowScene
 var circuit_vis: CircuitVisual
 var player: FirstPerson
+var body_audio := preload("res://player/body_audio.gd").new()
 var visuals: Dictionary = {}   # uid -> SpecimenVisual
 
 var flow = preload("res://simulation/hand_flow.gd").new()
@@ -37,6 +38,7 @@ func _ready() -> void:
 	add_child(circuit_vis)
 	player = FirstPerson.new()
 	add_child(player)
+	add_child(body_audio)
 	_sync_all_visuals(0.016)
 	_build_minimal_ui()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -112,7 +114,7 @@ func _build_minimal_ui() -> void:
 		vbox.add_child(btn)
 
 func _physics_process(delta: float) -> void:
-	if paused:
+	if paused or delta <= 0.0:
 		return
 	var dt := minf(delta, 0.05)
 	player.move(dt)
@@ -162,13 +164,15 @@ func _physics_process(delta: float) -> void:
 
 	world.step(dt)
 	_sync_all_visuals(dt)
+	var fatigue_ratio := world.traits.fatigue / maxf(1.0, world.traits.stamina)
+	body_audio.update(dt, fatigue_ratio)
 	player.update_hands(
 		dt,
 		false,
 		drawing,
 		effort,
 		focus,
-		world.traits.fatigue / maxf(1.0, world.traits.stamina),
+		fatigue_ratio,
 		world.traits.focus_precision,
 		target_world if target_world != Vector3.INF else origin + fwd * 4.0
 	)
@@ -290,6 +294,7 @@ func _set_paused(v: bool) -> void:
 	dot.visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if v else Input.MOUSE_MODE_CAPTURED
 	if v:
+		body_audio.reset()
 		_cancel_flow()
 		carrying_uid = -1
 		draw_stroke.clear()
@@ -299,6 +304,8 @@ func _resume() -> void:
 	_set_paused(false)
 
 func _reset_meadow() -> void:
+	body_audio.reset()
+	_cancel_flow()
 	for k in visuals:
 		if is_instance_valid(visuals[k]):
 			visuals[k].queue_free()

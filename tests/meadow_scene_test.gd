@@ -80,6 +80,53 @@ func check_hands(game) -> void:
 	game._physics_process(dt)
 	expect(game.flow.released == released and right.transform.is_equal_approx(right_idle), "drawing cancels the pulse")
 
+func check_body_audio(game) -> void:
+	var sound = game.body_audio
+	var traits: CharacterTraits = game.world.traits
+	var dt := 1.0 / 60.0
+	expect(not sound.breath.playing and not sound.heartbeat.playing, "quiet on launch")
+	traits.stamina = 4.0
+	traits.output_cap = 2.0
+	set_key(KEY_F, true)
+	for tick in 34:
+		game._physics_process(dt)
+	expect(sound.breath.playing and sound.heartbeat.playing, "exertion starts both sounds")
+	var quiet_breath: float = sound.breath.volume_linear
+	var quiet_beat: float = sound.heartbeat.volume_linear
+	traits.fatigue = traits.stamina
+	for tick in 24:
+		game._physics_process(dt)
+	expect(sound.breath.volume_linear > quiet_breath and sound.heartbeat.volume_linear > quiet_beat, "fatigue raises volume")
+	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	expect(not sound.breath.playing and not sound.heartbeat.playing, "focus loss silences both sounds")
+	set_key(KEY_F, false)
+	game._resume()
+	for tick in 24:
+		game._physics_process(dt)
+	expect(sound.breath.playing and sound.heartbeat.playing, "resume reflects remaining fatigue")
+	traits.fatigue = 0.0
+	for tick in 150:
+		sound.update(dt, 0.0)
+	expect(not sound.breath.playing and not sound.heartbeat.playing, "recovery returns to silence")
+
+	# 模擬時間で前の音を終え、高負荷でのみ次の一拍・一息が早まることを確認する。
+	for ratio in [0.04, 1.0]:
+		sound.reset()
+		for tick in 36:
+			sound.update(dt, ratio)
+		sound.breath.stop()
+		sound.heartbeat.stop()
+		for tick in 24:
+			sound.update(dt, ratio)
+		expect(sound.heartbeat.playing == (ratio == 1.0), "heartbeat interval follows fatigue")
+		for tick in 84:
+			sound.update(dt, ratio)
+		expect(sound.breath.playing == (ratio == 1.0), "breath interval follows fatigue")
+	traits.fatigue = traits.stamina
+	game._reset_meadow()
+	game._physics_process(dt)
+	expect(traits.fatigue == 0.0 and not sound.breath.playing and not sound.heartbeat.playing, "reset clears fatigue and audio")
+
 func run_tests() -> void:
 	var game = Scene.instantiate()
 	var save := "user://liora_meadow_scene_test_%d.json" % Time.get_ticks_usec()
@@ -91,6 +138,7 @@ func run_tests() -> void:
 	expect(not game.pause_panel.visible, "no menu on launch")
 	expect(game.world.bodies.size() == 5, "5 initial meadow materials")
 	expect(game.world.save_path != "user://liora_experiment_v1.json", "independent save path")
+	check_body_audio(game)
 	check_hands(game)
 	# 回路の自由描画ノード追加と描画更新
 	var stroke: Array[Vector3] = [Vector3(-1.5, 0.0, -3.2), Vector3(-1.1, 0.0, -3.2), Vector3(-0.7, 0.0, -3.2)]
