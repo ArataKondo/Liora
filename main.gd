@@ -146,7 +146,7 @@ func _physics_process(delta: float) -> void:
 		draw_stroke.clear()
 
 	if drawing or carrying_uid != -1:
-		flow.cancel(world.traits)
+		_cancel_flow()
 	var out: Vector2 = flow.advance(world.traits,
 		Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_F),
 		Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_key_pressed(KEY_G),power_ratio,dt)
@@ -173,13 +173,8 @@ func _physics_process(delta: float) -> void:
 		target_world if target_world != Vector3.INF else origin + fwd * 4.0
 	)
 
-	for i in 2:
-		var hand: Node3D = player.left_hand if i==0 else player.right_hand
-		var side := -1 if i==0 else 1
-		var tension: float = sqrt(flow.palm[i])
-		var push: float = out[i]/world.traits.output_cap
-		hand.position += Vector3(-side*0.065*tension,0.105*tension+0.06*push,-0.15*push)
-		hand.rotation.z = -side*(0.18+0.26*tension)
+	var cap := world.traits.output_cap
+	player.apply_hand_feedback(dt, flow.palm, out / cap if cap > 0.0 else Vector2.ZERO)
 	save_timer += dt
 	if save_timer >= 4.0:
 		save_timer = 0.0
@@ -277,7 +272,11 @@ func _input(event: InputEvent) -> void:
 		var hit := _ray_body(player.camera.global_position,-player.camera.global_transform.basis.z,5.5)
 		if not hit.is_empty():
 			carrying_uid = hit.body.uid
-			flow.cancel(world.traits)
+			_cancel_flow()
+
+func _cancel_flow() -> void:
+	flow.cancel(world.traits)
+	player.reset_hand_feedback()
 
 func _save_flow() -> void:
 	var original := world.traits.reserve
@@ -291,7 +290,7 @@ func _set_paused(v: bool) -> void:
 	dot.visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if v else Input.MOUSE_MODE_CAPTURED
 	if v:
-		flow.cancel(world.traits)
+		_cancel_flow()
 		carrying_uid = -1
 		draw_stroke.clear()
 		world.save_state()
