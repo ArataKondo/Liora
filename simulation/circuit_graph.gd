@@ -138,6 +138,8 @@ func step(dt: float, bodies: Array) -> Array[Dictionary]:
 		deg[e.x] += 1
 		deg[e.y] += 1
 
+	var weights := PackedFloat64Array()
+	weights.resize(bodies.size())
 	for i in n:
 		if mana[i] <= 0.0005:
 			mana[i] = 0.0
@@ -145,22 +147,30 @@ func step(dt: float, bodies: Array) -> Array[Dictionary]:
 		var end_leak := 0.34 if deg[i] <= 1 else 0.06
 		mana[i] = maxf(0.0, mana[i] * (1.0 - (line_loss + end_leak) * dt))
 
-		# 近傍の物質へ ManaField.apply_mana() で直接放出（直接操作と完全に同じ法則）
-		for b_obj in bodies:
-			var body: PhysicsBody = b_obj
-			var to_body := body.position - nodes[i]
-			var dist := to_body.length()
-			if dist <= contact_radius + body.bounding_radius():
-				var falloff := clampf(1.0 - dist / (contact_radius + body.bounding_radius()), 0.15, 1.0)
-				var emit := minf(mana[i], mana[i] * emit_rate * falloff * dt) / maxf(0.001, dt)
-				var dir := to_body.normalized() if dist > 0.01 else Vector3.UP
-				# 回路の接線成分も方向に加味し、円弧・直線で力の向きが変わる
-				var offset := nodes[i] - body.position
-				var ev := ManaField.apply_mana(body, dir, emit * 0.72, 0.45 + 0.35 * falloff, offset, dt)
-				mana[i] = maxf(0.0, mana[i] - emit * dt * 0.38)
-				if not ev.is_empty():
-					ev["body"] = body
-					fractures.append(ev)
+		# 同じ時点の残量から全対象の要求量を求め、足りないときだけ比例配分する。
+		var total_weight := 0.0
+		for j in bodies.size():
+			var body: PhysicsBody = bodies[j]
+			var radius := contact_radius + body.bounding_radius()
+			var distance := body.position.distance_to(nodes[i])
+			weights[j] = maxf(0.15, 1.0 - distance / radius) if distance <= radius else 0.0
+			total_weight += weights[j]
+		if total_weight == 0.0:
+			continue
+		var emitted := mana[i] * clampf(0.72 * emit_rate * total_weight * dt, 0.0, 1.0)
+		mana[i] -= emitted
+		var power_per_weight := emitted / dt / total_weight
+		for j in bodies.size():
+			var falloff := weights[j]
+			if falloff == 0.0:
+				continue
+			var body: PhysicsBody = bodies[j]
+			var offset := nodes[i] - body.position
+			var dir := -offset.normalized() if offset.length_squared() > 0.0001 else Vector3.UP
+			var ev := ManaField.apply_mana(body, dir, power_per_weight * falloff, 0.45 + 0.35 * falloff, offset, dt)
+			if not ev.is_empty():
+				ev["body"] = body
+				fractures.append(ev)
 
 	last_flux = flux_total / maxf(0.001, dt)
 	return fractures

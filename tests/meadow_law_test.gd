@@ -24,7 +24,40 @@ func _make_world(seed_val: int) -> MeadowWorld:
 	w.traits.apply_dev_override({"output_cap": 2.4, "focus_precision": 0.9, "stamina": 30.0, "mana_recovery": 1.0})
 	return w
 
+func _check_circuit_supply() -> void:
+	var dt := 0.05
+	var graph := CircuitGraph.new()
+	graph.add_stroke([Vector3.ZERO, Vector3.RIGHT * 4.0])
+	graph.line_cond = 0.0
+	graph.mana[0] = 1.0
+	# 同じ回路を空で1ステップ進め、自然減衰を除いた放出量を測る。
+	graph.step(dt, [])
+	var after_leak := graph.total_mana()
+	var material := MaterialDef.new()
+	material.mana_cond = 1.0
+	for count in [1, 2, 40]:
+		graph.mana[0] = 1.0
+		var targets: Array[PhysicsBody] = []
+		for i in count:
+			var target := PhysicsBody.new()
+			target.setup(i, material, Vector3.FORWARD * 0.4)
+			targets.append(target)
+		graph.step(dt, targets)
+		var received := 0.0
+		var falloff := 1.0 - 0.4 / (graph.contact_radius + targets[0].bounding_radius())
+		var single_power := after_leak * graph.emit_rate * falloff * 0.72
+		var expected_power := minf(single_power, after_leak / (dt * count))
+		for target in targets:
+			# 伝導率1の新しい物体では flux が今回の入力パワーに等しい。
+			received += target.mana_flux_recent * dt
+			expect(is_equal_approx(target.mana_flux_recent, expected_power), "circuit power per target (%d bodies)" % count)
+		expect(received > 0.0 and is_equal_approx(received, after_leak - graph.total_mana()), "circuit pays for all emitted power")
+		if count == 40:
+			expect(is_zero_approx(graph.total_mana()), "overloaded node distributes at most its remaining supply")
+	print("Circuit supply and equal sharing OK")
+
 func _init() -> void:
+	_check_circuit_supply()
 	# 1. 再現性：同じシード・同じ操作を2回行い完全一致を確認
 	var w1 := _make_world(12345)
 	var w2 := _make_world(12345)
