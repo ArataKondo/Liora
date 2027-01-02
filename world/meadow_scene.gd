@@ -2,12 +2,22 @@ extends Node3D
 ## 実写素材を使用したの草原環境。
 ## 村・NPC・道標・素材を目立たせる発光やヒント演出は一切置かない。
 
-var grass_mm: MultiMeshInstance3D
+const GRASS_TRIALS := 29000
+const GRASS_CHUNK_SIZE := 16.0
+# Same transforms, mesh and material as the original meadow. Separate batches
+# give the renderer a conservative AABB per region for frustum culling.
+var grass_chunks: Array[MultiMeshInstance3D] = []
+var grass_material: ShaderMaterial
+# Keep the original batching until broader performance measurements support
+# tiled adoption. --dev-grass-tiled enables the isolated candidate.
+var benchmark_single_grass := true
 var pressure := Vector3.ZERO
 var force := 0.0
 var wind_time := 0.0
 
 func _ready() -> void:
+	if OS.get_cmdline_user_args().has("--dev-grass-tiled"):
+		benchmark_single_grass = false
 	_setup_sky_and_light()
 	_build_terrain()
 	_build_creek_water()
@@ -163,15 +173,42 @@ void fragment(){
 	SPECULAR=0.13;
 }
 """
-	var smat := ShaderMaterial.new()
-	smat.shader = shader
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
+	grass_material = ShaderMaterial.new()
+	grass_material.shader = shader
 	blade.index()
-	mm.mesh = blade.commit()
-	mm.instance_count = 29000
-	var placed := 0
-	for i in mm.instance_count:
+	var mesh := blade.commit()
+	var groups := _grass_groups(rng, benchmark_single_grass)
+	for key in groups:
+		var transforms: Array = groups[key]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		# Preserve original allocation in the comparison configuration.
+		mm.instance_count = GRASS_TRIALS if benchmark_single_grass else transforms.size()
+		var bounds := AABB()
+		for i in transforms.size():
+			var t: Transform3D = transforms[i]
+			mm.set_instance_transform(i, t)
+			var item_bounds := t * mesh.get_aabb()
+			bounds = item_bounds if i == 0 else bounds.merge(item_bounds)
+		mm.visible_instance_count = transforms.size()
+		# Vertex shader moves leaves outside their static bounds. The grass
+		# shader's maximum horizontal displacement is <0.25m for force <=1.
+		# Keep the full original bounds in the comparison configuration.
+		if not benchmark_single_grass:
+			mm.custom_aabb = bounds.grow(0.35)
+		var chunk := MultiMeshInstance3D.new()
+		chunk.name = "Grass_%d_%d" % [key.x, key.y]
+		chunk.multimesh = mm
+		chunk.material_override = grass_material
+		chunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(chunk)
+		grass_chunks.append(chunk)
+
+# Keep the position RNG sequence unchanged. Only the batch assignment differs.
+func _grass_groups(rng: RandomNumberGenerator, single: bool) -> Dictionary:
+	var groups := {}
+	for i in GRASS_TRIALS:
 		var r := sqrt(rng.randf()) * (13.0 if i < 16500 else 43.0)
 		var a := rng.randf_range(0,TAU)
 		var x := cos(a)*r
@@ -182,18 +219,15 @@ void fragment(){
 		var size := rng.randf_range(0.52,1.35)*(0.19+field*0.92)
 		var width := (1.0+smoothstep(7,26,r)*2.5)*(0.56+0.44*field)
 		var b := Basis(Vector3.UP,rng.randf_range(0,TAU)).scaled(Vector3(width,size,width))
-		mm.set_instance_transform(placed,Transform3D(b,Vector3(x,MeadowWorld.ground_height(x,z)-0.012,z)))
-		placed+=1
-	mm.visible_instance_count=placed
-	grass_mm=MultiMeshInstance3D.new()
-	grass_mm.multimesh=mm
-	grass_mm.material_override=smat
-	grass_mm.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(grass_mm)
+		var t := Transform3D(b,Vector3(x,MeadowWorld.ground_height(x,z)-0.012,z))
+		var key := Vector2i.ZERO if single else Vector2i(floori(x / GRASS_CHUNK_SIZE), floori(z / GRASS_CHUNK_SIZE))
+		if not groups.has(key):
+			groups[key] = []
+		groups[key].append(t)
+	return groups
 
 func _process(delta: float) -> void:
 	wind_time += delta
-	var m := grass_mm.material_override as ShaderMaterial
-	m.set_shader_parameter("wind_time",wind_time)
-	m.set_shader_parameter("pressure",pressure)
-	m.set_shader_parameter("force",force)
+	grass_material.set_shader_parameter("wind_time",wind_time)
+	grass_material.set_shader_parameter("pressure",pressure)
+	grass_material.set_shader_parameter("force",force)
