@@ -5,6 +5,9 @@ class_name MeadowWorld
 
 const SAVE_PATH_DEFAULT := "user://liora_meadow_v1.json"
 const GRAVITY := 9.8
+const CONTACT_GRID = preload("res://simulation/contact_grid.gd")
+# Test/profiling counter; not a gameplay input or UI value.
+var last_contact_checks: int = 0
 
 var save_path: String = SAVE_PATH_DEFAULT
 var traits: CharacterTraits = CharacterTraits.new()
@@ -141,67 +144,102 @@ func step(dt: float) -> void:
 			b.angular_vel *= drag
 
 	# 3. 物体同士の接触熱伝導＆簡易反発
-	for i in bodies.size():
-		for j in range(i + 1, bodies.size()):
-			var a := bodies[i]
-			var b := bodies[j]
-			var diff := b.position - a.position
-			var dist := diff.length()
-			var min_d := (a.bounding_radius() + b.bounding_radius()) * 0.55
-			if dist < min_d and dist > 0.0001:
-				var n := diff / dist
-				var overlap := min_d - dist
-				var total_m := a.mass() + b.mass()
-				a.position -= n * overlap * (b.mass() / total_m) * 0.5
-				b.position += n * overlap * (a.mass() / total_m) * 0.5
-				# 接触法線方向の運動量保存インパルス（接近時のみ）
-				var rel_vn := (b.velocity - a.velocity).dot(n)
-				if rel_vn < 0.0:
-					var inv_a := 1.0 / maxf(0.1, a.mass())
-					var inv_b := 1.0 / maxf(0.1, b.mass())
-					var j_imp := -(1.0 + 0.22) * rel_vn / (inv_a + inv_b)
-					a.velocity -= n * (j_imp * inv_a)
-					b.velocity += n * (j_imp * inv_b)
-				# 接触による熱交換（平衡温度を絶対に飛び越えないよう制限）
-				var cap_a := maxf(0.2, a.mat.specific_heat * a.mass())
-				var cap_b := maxf(0.2, b.mat.specific_heat * b.mass())
-				var t_eq := (cap_a * a.temp_c + cap_b * b.temp_c) / (cap_a + cap_b)
-				var max_flow := (a.temp_c - t_eq) * cap_a
-				var k_th := minf(a.mat.thermal_cond, b.mat.thermal_cond) * 0.55
-				var heat_flow := (a.temp_c - b.temp_c) * k_th * dt
-				if absf(heat_flow) > absf(max_flow):
-					heat_flow = max_flow
-				a.temp_c -= heat_flow / cap_a
-				b.temp_c += heat_flow / cap_b
-				# 接触による蓄魔力の電位差伝導（平衡電位を飛び越えず、抵抗損失と過負荷は熱・自然蓄光へ変換）
-				var cap_ma := maxf(0.05, a.mat.mana_cap)
-				var cap_mb := maxf(0.05, b.mat.mana_cap)
-				var pot_a := a.mana_stored / cap_ma
-				var pot_b := b.mana_stored / cap_mb
-				var pot_eq := (a.mana_stored + b.mana_stored) / (cap_ma + cap_mb)
-				var max_mflow := (pot_a - pot_eq) * cap_ma
-				var k_mana := minf(a.mat.mana_cond, b.mat.mana_cond) * 1.4
-				var mflow := (pot_a - pot_b) * k_mana * minf(cap_ma, cap_mb) * dt
-				if absf(mflow) > absf(max_mflow):
-					mflow = max_mflow
-				var abs_mflow := absf(mflow)
-				if abs_mflow > 0.00001:
-					var src: PhysicsBody = a if mflow > 0.0 else b
-					var dst: PhysicsBody = b if mflow > 0.0 else a
-					var cap_src := cap_a if mflow > 0.0 else cap_b
-					var cap_dst := cap_b if mflow > 0.0 else cap_a
-					src.mana_stored = maxf(0.0, src.mana_stored - abs_mflow)
-					var loss_frac := clampf(0.5 * (src.mat.mana_loss + dst.mat.mana_loss) * 0.35, 0.0, 0.5)
-					var lost_mana := abs_mflow * loss_frac
-					var delivered := abs_mflow - lost_mana
-					var raw_dst := dst.mana_stored + delivered
-					var overflow := maxf(0.0, raw_dst - dst.mat.mana_cap)
-					dst.mana_stored = clampf(raw_dst, 0.0, dst.mat.mana_cap)
-					src.temp_c = minf(1600.0, src.temp_c + (lost_mana * 12.0) / cap_src)
-					dst.temp_c = minf(1600.0, dst.temp_c + (lost_mana * 12.0 + overflow * 24.0) / cap_dst)
-					if overflow > 0.0:
-						dst.light_stored = clampf(dst.light_stored + overflow * dst.mat.optical_trans * 0.6, 0.0, 2.5)
-					dst.mana_flux_recent = maxf(dst.mana_flux_recent, delivered / maxf(0.001, dt))
+	_step_contacts(dt)
+
+# The index only removes impossible contacts; it does not change the contact
+# law or the existing lexicographic (i,j) update order. Corrections can move
+# a body into a new cell, so refresh candidates after moving the outer body.
+func _step_contacts(dt: float, force_brute: bool = false) -> void:
+	last_contact_checks = 0
+	var count := bodies.size()
+	var grid = CONTACT_GRID.new()
+	if force_brute or count < 32 or not grid.build(bodies) or grid.is_dense():
+		for i in count:
+			for j in range(i + 1, count):
+				_resolve_contact(bodies[i], bodies[j], dt)
+		return
+	for i in count:
+		var cursor := i + 1
+		while cursor < count:
+			var candidates: PackedInt32Array = grid.candidates(i, cursor)
+			# Dense groups have little to gain from sorting/requerying the grid.
+			# Fall back to the original loop for the rest of this outer body.
+			var exhaustive := candidates.size() * 2 > count - cursor
+			if exhaustive:
+				candidates = PackedInt32Array(range(cursor, count))
+			var refresh := false
+			for j in candidates:
+				cursor = j + 1
+				if _resolve_contact(bodies[i], bodies[j], dt):
+					var moved: bool = grid.relocate(i, bodies[i].position)
+					grid.relocate(j, bodies[j].position)
+					if moved and not exhaustive:
+						refresh = true
+						break
+			if not refresh:
+				break
+
+func _resolve_contact(a: PhysicsBody, b: PhysicsBody, dt: float) -> bool:
+	last_contact_checks += 1
+	var diff := b.position - a.position
+	var dist := diff.length()
+	var min_d := (a.bounding_radius() + b.bounding_radius()) * 0.55
+	if dist < min_d and dist > 0.0001:
+		var n := diff / dist
+		var overlap := min_d - dist
+		var total_m := a.mass() + b.mass()
+		a.position -= n * overlap * (b.mass() / total_m) * 0.5
+		b.position += n * overlap * (a.mass() / total_m) * 0.5
+		# 接触法線方向の運動量保存インパルス（接近時のみ）
+		var rel_vn := (b.velocity - a.velocity).dot(n)
+		if rel_vn < 0.0:
+			var inv_a := 1.0 / maxf(0.1, a.mass())
+			var inv_b := 1.0 / maxf(0.1, b.mass())
+			var j_imp := -(1.0 + 0.22) * rel_vn / (inv_a + inv_b)
+			a.velocity -= n * (j_imp * inv_a)
+			b.velocity += n * (j_imp * inv_b)
+		# 接触による熱交換（平衡温度を絶対に飛び越えないよう制限）
+		var cap_a := maxf(0.2, a.mat.specific_heat * a.mass())
+		var cap_b := maxf(0.2, b.mat.specific_heat * b.mass())
+		var t_eq := (cap_a * a.temp_c + cap_b * b.temp_c) / (cap_a + cap_b)
+		var max_flow := (a.temp_c - t_eq) * cap_a
+		var k_th := minf(a.mat.thermal_cond, b.mat.thermal_cond) * 0.55
+		var heat_flow := (a.temp_c - b.temp_c) * k_th * dt
+		if absf(heat_flow) > absf(max_flow):
+			heat_flow = max_flow
+		a.temp_c -= heat_flow / cap_a
+		b.temp_c += heat_flow / cap_b
+		# 接触による蓄魔力の電位差伝導（平衡電位を飛び越えず、抵抗損失と過負荷は熱・自然蓄光へ変換）
+		var cap_ma := maxf(0.05, a.mat.mana_cap)
+		var cap_mb := maxf(0.05, b.mat.mana_cap)
+		var pot_a := a.mana_stored / cap_ma
+		var pot_b := b.mana_stored / cap_mb
+		var pot_eq := (a.mana_stored + b.mana_stored) / (cap_ma + cap_mb)
+		var max_mflow := (pot_a - pot_eq) * cap_ma
+		var k_mana := minf(a.mat.mana_cond, b.mat.mana_cond) * 1.4
+		var mflow := (pot_a - pot_b) * k_mana * minf(cap_ma, cap_mb) * dt
+		if absf(mflow) > absf(max_mflow):
+			mflow = max_mflow
+		var abs_mflow := absf(mflow)
+		if abs_mflow > 0.00001:
+			var src: PhysicsBody = a if mflow > 0.0 else b
+			var dst: PhysicsBody = b if mflow > 0.0 else a
+			var cap_src := cap_a if mflow > 0.0 else cap_b
+			var cap_dst := cap_b if mflow > 0.0 else cap_a
+			src.mana_stored = maxf(0.0, src.mana_stored - abs_mflow)
+			var loss_frac := clampf(0.5 * (src.mat.mana_loss + dst.mat.mana_loss) * 0.35, 0.0, 0.5)
+			var lost_mana := abs_mflow * loss_frac
+			var delivered := abs_mflow - lost_mana
+			var raw_dst := dst.mana_stored + delivered
+			var overflow := maxf(0.0, raw_dst - dst.mat.mana_cap)
+			dst.mana_stored = clampf(raw_dst, 0.0, dst.mat.mana_cap)
+			src.temp_c = minf(1600.0, src.temp_c + (lost_mana * 12.0) / cap_src)
+			dst.temp_c = minf(1600.0, dst.temp_c + (lost_mana * 12.0 + overflow * 24.0) / cap_dst)
+			if overflow > 0.0:
+				dst.light_stored = clampf(dst.light_stored + overflow * dst.mat.optical_trans * 0.6, 0.0, 2.5)
+			dst.mana_flux_recent = maxf(dst.mana_flux_recent, delivered / maxf(0.001, dt))
+		return true
+	return false
 
 ## 質量と身体筋力（traits.body_force）に応じた物理的な持ち運び力と負荷率（0..1）
 func carry_load_for(body: PhysicsBody) -> float:
